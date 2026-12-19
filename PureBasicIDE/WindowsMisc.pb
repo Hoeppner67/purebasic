@@ -626,6 +626,7 @@ CompilerIf #CompileWindows
   Procedure RunOnce_Startup(InitialSourceLine)
     Protected Result, File$, Mutex$, Timeout.q, Target, AllowSetForeground, TargetPID, List$
     Protected copydata.COPYDATASTRUCT
+    Protected InstallationID.i, Done.i, GiveUp.q, NoAnswer.q
     
     Result = #False ; do not quit IDE
     
@@ -683,14 +684,14 @@ CompilerIf #CompileWindows
         ;
         NewMap SentTo()
         Done = #False
-        GiveUp.q = ElapsedMilliseconds() + 20000
+        GiveUp = ElapsedMilliseconds() + 20000
         
         Repeat
           Debug "broadcast"
           PostMessage_(#HWND_BROADCAST, RunOnceMessageID, AsciiConst('O', 'P', 'E', 'N'), WindowID(0))
           
           ; wait for a response (a running instance answers at once)
-          NoAnswer.q = ElapsedMilliseconds() + 1500
+          NoAnswer = ElapsedMilliseconds() + 1500
           
           While ElapsedMilliseconds() < NoAnswer
             If WaitWindowEvent(100) = RunOnceMessageID
@@ -962,3 +963,10 @@ CompilerIf #CompileWindows
   EndProcedure
   
 CompilerEndIf
+
+; IDE Options = PureBasic 6.50 (Windows - x64)
+; CursorPosition = 926
+; FirstLine = 920
+; Folding = ------
+; EnableXP
+; DPIAware
