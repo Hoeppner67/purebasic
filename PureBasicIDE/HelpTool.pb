@@ -159,7 +159,7 @@ Module HelpTool
 
   ; User interface
   Global HostWindow, Dialog, DialogXML   ; HostWindow: window which contains the help (for the deferred events)
-  Global GadgetPanel, GadgetContents, GadgetSearch, GadgetSearchList, GadgetWeb, GadgetHome, GadgetBack, GadgetForward
+  Global GadgetPanel, GadgetContents, GadgetSearch, GadgetSearchList, GadgetWeb = -1, GadgetHome, GadgetBack, GadgetForward
   Global GadgetLanguage, GadgetOS, GadgetEdit, GadgetSplitter, GadgetRoot, GadgetShowContents = -1
   Global GadgetFavorite = -1, GadgetFavoritesList = -1
   Global GadgetChips = -1, GadgetChipsSplitter = -1, ChipFont, ChipHeight ; search filters: scroll area of the dialog, its splitter, font and height of the chips
@@ -536,6 +536,11 @@ Module HelpTool
   ;- ----- Help pages
 
   Procedure.s JsCall(Message$)
+    Message$ = ReplaceString(Message$, "\", "\\")
+    Message$ = ReplaceString(Message$, #DQUOTE$, "\" + #DQUOTE$)
+    Message$ = ReplaceString(Message$, "'", "\x27")
+    Message$ = ReplaceString(Message$, #CR$, "\r")
+    Message$ = ReplaceString(Message$, #LF$, "\n")
     ProcedureReturn "jsmessage(" + #DQUOTE$ + Message$ + #DQUOTE$ + ")"
   EndProcedure
 
@@ -662,7 +667,7 @@ Module HelpTool
 
 
   Procedure.s ImageToHtml(Name$) ; the image is embedded in base64
-    Protected *Buffer, Html$
+    Protected *Buffer, Html$, Mime$
 
     *Buffer = ReadHelpBinaryFile("HelpPictures/" + Name$)
     If *Buffer = 0
@@ -670,7 +675,15 @@ Module HelpTool
     EndIf
 
     If *Buffer
-      Html$ = "<img src ='Data:image/" + GetExtensionPart(Name$) + ";base64," + Base64Encoder(*Buffer, MemorySize(*Buffer)) + "' />"
+      Select LCase(GetExtensionPart(Name$))
+        Case "jpg"
+          Mime$ = "jpeg"
+        Case "svg"
+          Mime$ = "svg+xml"
+        Default
+          Mime$ = LCase(GetExtensionPart(Name$))
+      EndSelect
+      Html$ = "<img src='data:image/" + Mime$ + ";base64," + Base64Encoder(*Buffer, MemorySize(*Buffer)) + "' />"
       FreeMemory(*Buffer)
     EndIf
 
@@ -878,46 +891,46 @@ Module HelpTool
 
 
   Procedure SetPageHtml(Html$)
-    Protected ReadyScript$
+    Protected Inject$, ReadyScript$
 
-    Html$ = ReplaceString(Html$, "<head>", "<head><meta charset='utf-8'>", #PB_String_CaseSensitive, 1, 1) ; explicit encoding (accents, umlauts)
+    If IsGadget(GadgetWeb) = 0
+      ProcedureReturn
+    EndIf
 
     CompilerIf #PB_Compiler_OS = #PB_OS_Windows
       If IEMode
+        Html$ = ReplaceString(Html$, "<head>", "<head><meta charset='utf-8'>", #PB_String_CaseSensitive, 1, 1) ; explicit encoding (accents, umlauts)
         SetGadgetItemText(GadgetWeb, #PB_Web_HtmlCode, IEHtml(Html$))
         FirstPageReady() ; no load notification in this mode
         ProcedureReturn
       EndIf
     CompilerEndIf
 
-    ; Zoom (Ctrl+wheel, Ctrl +/-/0) is done by the page (CSS zoom): the native zoom of the WebView is lost when another page is loaded.
-    ; The factor is sent to the tool (zm:) and injected in the next pages. IE mode: no zoom (degraded display).
-    Html$ = ReplaceString(Html$, "<head>", "<head><script>" +
-                                           "var pbzoom=" + StrF(Zoom, 2) + ";document.documentElement.style.zoom=pbzoom;" +
-                                           "function zoomset(v) {pbzoom=Math.min(" + StrF(#MaxZoom, 2) + ",Math.max(" + StrF(#MinZoom, 2) + ",Math.round(v*100)/100)); document.documentElement.style.zoom=pbzoom; jsmessage('zm:'+pbzoom); window.dispatchEvent(new Event('resize'));}" +
-                                           "window.addEventListener('wheel', function(e) {if (e.ctrlKey) {e.preventDefault(); zoomset(e.deltaY<0 ? pbzoom*1.1 : pbzoom/1.1);}}, {passive:false});" +
-                                           "window.addEventListener('keydown', function(e) {if (e.ctrlKey && !e.altKey) {if (e.key=='+' || e.key=='=') {e.preventDefault(); zoomset(pbzoom*1.1);} else if (e.key=='-') {e.preventDefault(); zoomset(pbzoom/1.1);} else if (e.key=='0' || e.code=='Digit0') {e.preventDefault(); zoomset(1);}}});" +
-                                           "</script>", #PB_String_CaseSensitive, 1, 1)
-
     If WaitingFirstPage
-      ReadyScript$ = "window.addEventListener('load', function() {jsmessage('rd:');});"
+      ReadyScript$ = "window.addEventListener('load', function() {pbmsg('rd:');});"
     EndIf
 
-    ; Mouse back/forward buttons and Alt+arrows: use our history, not the WebView one (which goes back to an old page, sometimes empty)
-    Html$ = ReplaceString(Html$, "<head>", "<head><script>" +
-                                           "function nav(e,s) {e.preventDefault(); jsmessage('lk:'+s);}" +
-                                           "window.addEventListener('mousedown', function(e) {if (e.button==3 || e.button==4) e.preventDefault();});" +
-                                           "window.addEventListener('mouseup', function(e) {if (e.button==3) nav(e,'-'); else if (e.button==4) nav(e,'+');});" +
-                                           "window.addEventListener('keydown', function(e) {if ((e.altKey && e.key=='ArrowLeft') || e.key=='BrowserBack') nav(e,'-'); else if ((e.altKey && e.key=='ArrowRight') || e.key=='BrowserForward') nav(e,'+'); else if (e.key=='Escape') {e.preventDefault(); jsmessage('es:');}});" +
-                                           ReadyScript$ +
-                                           "</script>", #PB_String_CaseSensitive, 1, 1)
-
+    ; Keep <meta charset='utf-8'> first inside <head>, and inject all scripts in a single ReplaceString() pass.
+    ; Zoom (Ctrl+wheel, Ctrl +/-/0) is done by the page (CSS zoom): the native zoom of the WebView is lost when another page is loaded.
+    ; Mouse back/forward buttons and Alt+arrows: use our history, not the WebView one (which goes back to an old page, sometimes empty).
     ; --vw: visible width of the page (without the scrollbar), --sw: width of the whole page, for the title bar and the example buttons (see PageStyle$).
-    ; Both are in CSS pixels of the page: the fixed probe gives the width whatever the zoom is.
-    Html$ = ReplaceString(Html$, "<head>", "<head><script>" +
-                                           "function setvw() {var r=document.documentElement, p=document.createElement('div'); p.style.cssText='position:fixed;left:0;right:0;height:0'; r.style.setProperty('--sw','0px'); r.appendChild(p); var w=p.offsetWidth, s=r.clientWidth ? r.scrollWidth*w/r.clientWidth : w; r.removeChild(p); r.style.setProperty('--vw',w+'px'); r.style.setProperty('--sw',s+'px');}" +
-                                           "setvw(); window.addEventListener('resize', setvw); window.addEventListener('load', setvw);" +
-                                           "</script>", #PB_String_CaseSensitive, 1, 1)
+    Inject$ = "<head><meta charset='utf-8'>" +
+              "<script>" +
+              "function pbmsg(m) {if (typeof jsmessage==='function') jsmessage(m);}" +
+              "function setvw() {var r=document.documentElement; if (!r) return; var p=document.createElement('div'); p.style.cssText='position:fixed;left:0;right:0;height:0'; r.style.setProperty('--sw','0px'); r.appendChild(p); var w=p.offsetWidth, s=r.clientWidth ? r.scrollWidth*w/r.clientWidth : w; r.removeChild(p); r.style.setProperty('--vw',w+'px'); r.style.setProperty('--sw',s+'px');}" +
+              "setvw(); window.addEventListener('resize', setvw); window.addEventListener('load', setvw);" +
+              "function nav(e,s) {e.preventDefault(); pbmsg('lk:'+s);}" +
+              "window.addEventListener('mousedown', function(e) {if (e.button==3 || e.button==4) e.preventDefault();});" +
+              "window.addEventListener('mouseup', function(e) {if (e.button==3) nav(e,'-'); else if (e.button==4) nav(e,'+');});" +
+              "window.addEventListener('keydown', function(e) {if ((e.altKey && e.key=='ArrowLeft') || e.key=='BrowserBack') nav(e,'-'); else if ((e.altKey && e.key=='ArrowRight') || e.key=='BrowserForward') nav(e,'+'); else if (e.key=='Escape') {e.preventDefault(); pbmsg('es:');}});" +
+              ReadyScript$ +
+              "var pbzoom=" + StrF(Zoom, 2) + ";document.documentElement.style.zoom=pbzoom;" +
+              "function zoomset(v) {pbzoom=Math.min(" + StrF(#MaxZoom, 2) + ",Math.max(" + StrF(#MinZoom, 2) + ",Math.round(v*100)/100)); document.documentElement.style.zoom=pbzoom; pbmsg('zm:'+pbzoom); window.dispatchEvent(new Event('resize'));}" +
+              "window.addEventListener('wheel', function(e) {if (e.ctrlKey) {e.preventDefault(); zoomset(e.deltaY<0 ? pbzoom*1.1 : pbzoom/1.1);}}, {passive:false});" +
+              "window.addEventListener('keydown', function(e) {if (e.ctrlKey && !e.altKey) {if (e.key=='+' || e.key=='=') {e.preventDefault(); zoomset(pbzoom*1.1);} else if (e.key=='-') {e.preventDefault(); zoomset(pbzoom/1.1);} else if (e.key=='0' || e.code=='Digit0') {e.preventDefault(); zoomset(1);}}});" +
+              "</script>"
+
+    Html$ = ReplaceString(Html$, "<head>", Inject$, #PB_String_NoCase, 1, 1)
     SetGadgetItemText(GadgetWeb, #PB_WebView_HtmlCode, Html$)
   EndProcedure
 
@@ -1284,39 +1297,89 @@ Module HelpTool
   ; Html from a @FormatIf or @HTML block: the images are embedded and the links go through jsmessage()
   ;
   Procedure AppendBlockHtml(Html$)
-    Protected Position, Path$, Image$, Link$
+    Protected Position, EndPos, AttrPos, ValueStart, ValueEnd, Quote$, Path$, RawPath$, LowerPath$, Image$, Link$, Replacement$
 
     Position = 0
     Repeat
-      Position = FindString(Html$, "<img", Position + 1)
+      Position = FindString(Html$, "<img", Position + 1, #PB_String_NoCase)
       If Position = 0
         Break
       EndIf
 
-      Path$  = ExtractBetween(Html$, "src=", ">", Position)
+      EndPos = FindString(Html$, ">", Position)
+      AttrPos = FindString(Html$, "src=", Position, #PB_String_NoCase)
+      If EndPos = 0 Or AttrPos = 0 Or AttrPos > EndPos
+        Continue
+      EndIf
+
+      ValueStart = AttrPos + 4
+      Quote$ = Mid(Html$, ValueStart, 1)
+      If Quote$ = #DQUOTE$ Or Quote$ = "'"
+        ValueStart + 1
+        ValueEnd = FindString(Html$, Quote$, ValueStart)
+        If ValueEnd = 0 Or ValueEnd > EndPos
+          Continue
+        EndIf
+      Else
+        ValueEnd = ValueStart
+        While ValueEnd < EndPos And Mid(Html$, ValueEnd, 1) <> " " And Mid(Html$, ValueEnd, 1) <> #TAB$
+          ValueEnd + 1
+        Wend
+      EndIf
+
+      Path$ = Trim(Mid(Html$, ValueStart, ValueEnd - ValueStart))
       Image$ = ImageToHtml(GetFilePart(Path$))
       If Image$ <> ""
-        Html$ = ReplaceString(Html$, "src=" + Path$ + ">", Image$)
-        Position + Len(Image$) - Len(Path$)
+        Html$ = Left(Html$, Position - 1) + Image$ + Mid(Html$, EndPos + 1)
+        Position + Len(Image$) - 1
       Else
         AddError("image not found:* " + Path$)
+        Position = EndPos
       EndIf
     ForEver
 
     Position = 0
     Repeat
-      Position = FindString(Html$, "<a", Position + 1)
+      Position = FindString(Html$, "<a", Position + 1, #PB_String_NoCase)
       If Position = 0
         Break
       EndIf
 
-      Path$ = ExtractBetween(Html$, "href=", ">", Position)
-      If FindString(Path$, "#") = 0
-        Link$ = LCase(GetFilePart(Path$, #PB_FileSystem_NoExtension))
-        If Link$ = "index" ; library index: 'Library/index.html'
-          Link$ = "lib_" + LCase(GetFilePart(RTrim(GetPathPart(Path$), "/")))
+      EndPos = FindString(Html$, ">", Position)
+      AttrPos = FindString(Html$, "href=", Position, #PB_String_NoCase)
+      If EndPos = 0 Or AttrPos = 0 Or AttrPos > EndPos
+        Continue
+      EndIf
+
+      ValueStart = AttrPos + 5
+      Quote$ = Mid(Html$, ValueStart, 1)
+      If Quote$ = #DQUOTE$ Or Quote$ = "'"
+        ValueStart + 1
+        ValueEnd = FindString(Html$, Quote$, ValueStart)
+        If ValueEnd = 0 Or ValueEnd > EndPos
+          Continue
         EndIf
-        Html$ = ReplaceString(Html$, "href=" + Path$ + ">", "href='#' onclick='" + JsCall("lk:" + Link$) + "'>")
+        RawPath$ = Mid(Html$, ValueStart, ValueEnd - ValueStart)
+        ValueEnd + 1 ; include closing quote
+      Else
+        ValueEnd = ValueStart
+        While ValueEnd < EndPos And Mid(Html$, ValueEnd, 1) <> " " And Mid(Html$, ValueEnd, 1) <> #TAB$
+          ValueEnd + 1
+        Wend
+        RawPath$ = Mid(Html$, ValueStart, ValueEnd - ValueStart)
+      EndIf
+
+      LowerPath$ = LCase(Trim(RawPath$))
+      If FindString(RawPath$, "#") = 0 And Left(LowerPath$, 7) <> "http://" And Left(LowerPath$, 8) <> "https://" And Left(LowerPath$, 7) <> "mailto:" And Left(LowerPath$, 6) <> "ftp://"
+        Link$ = LCase(GetFilePart(Trim(RawPath$), #PB_FileSystem_NoExtension))
+        If Link$ = "index" ; library index: 'Library/index.html'
+          Link$ = "lib_" + LCase(GetFilePart(RTrim(GetPathPart(Trim(RawPath$)), "/")))
+        EndIf
+        Replacement$ = "href='#' onclick='" + JsCall("lk:" + Link$) + "'"
+        Html$ = Left(Html$, AttrPos - 1) + Replacement$ + Mid(Html$, ValueEnd)
+        Position = AttrPos + Len(Replacement$) - 1
+      Else
+        Position = EndPos
       EndIf
     ForEver
 
@@ -2170,9 +2233,28 @@ Module HelpTool
   ;   es: Escape key
   ;
   Procedure HandleJsMessage(Message$)
-    Protected Type$, Value$, File$, Code$, FileName$, Source$, Position, i
+    Protected Json, JsonRoot, FirstElement, Type$, Value$, File$, Code$, FileName$, Source$, Position, i
 
-    Message$ = Mid(Message$, 3, Len(Message$) - 4)
+    Json = ParseJSON(#PB_Any, Message$)
+    If Json = 0
+      ProcedureReturn
+    EndIf
+
+    JsonRoot = JSONValue(Json)
+    If JSONType(JsonRoot) <> #PB_JSON_Array Or JSONArraySize(JsonRoot) = 0
+      FreeJSON(Json)
+      ProcedureReturn
+    EndIf
+
+    FirstElement = GetJSONElement(JsonRoot, 0)
+    If JSONType(FirstElement) <> #PB_JSON_String
+      FreeJSON(Json)
+      ProcedureReturn
+    EndIf
+
+    Message$ = GetJSONString(FirstElement)
+    FreeJSON(Json)
+
     Type$  = Left(Message$, 2)
     Value$ = Trim(Mid(Message$, 4))
 
@@ -2202,6 +2284,9 @@ Module HelpTool
     
     Select Left(Type$, 1)
       Case "c" ; code in the page
+        If *CurrentPage = 0
+          ProcedureReturn
+        EndIf
         Source$ = *CurrentPage\Source$
         For i = 0 To Val(Value$)
           Position = FindString(Source$, "@Code", Position + 1)
@@ -2265,10 +2350,12 @@ Module HelpTool
 
   Procedure OnJsMessage(Message$)
     ; The javascript is blocked during the callback: the action is deferred to the event loop
-    LastElement(JsMessages$())
-    AddElement(JsMessages$())
-    JsMessages$() = Message$
-    PostEvent(#EVENTTYPE_JsMessage, HostWindow, 0)
+    If HostWindow And IsWindow(HostWindow)
+      LastElement(JsMessages$())
+      AddElement(JsMessages$())
+      JsMessages$() = Message$
+      PostEvent(#EVENTTYPE_JsMessage, HostWindow, 0)
+    EndIf
   EndProcedure
 
 
@@ -2290,15 +2377,14 @@ Module HelpTool
       Protected OldGadgetList, Window, Gadget
 
       If Result = -1
-        Result = #True
+        Result = #False
         OldGadgetList = UseGadgetList(0)
         Window = OpenWindow(#PB_Any, 0, 0, 10, 10, "", #PB_Window_Invisible)
         If Window
           Gadget = WebViewGadget(#PB_Any, 0, 0, 10, 10)
           If Gadget
+            Result = #True
             FreeGadget(Gadget)
-          Else
-            Result = #False
           EndIf
           CloseWindow(Window)
         EndIf
@@ -2312,8 +2398,14 @@ Module HelpTool
 
 
     Procedure IENavigationCallback(Gadget, Url$) ; IE mode: the jsmessage() calls come as a 'helptool:' url
+      Protected Payload$
       If LCase(Left(Url$, Len(#IEMessageScheme$))) = #IEMessageScheme$
-        OnJsMessage("[" + #DQUOTE$ + URLDecoder(Mid(Url$, Len(#IEMessageScheme$) + 1)) + #DQUOTE$ + "]") ; same format as the WebView callback
+        Payload$ = URLDecoder(Mid(Url$, Len(#IEMessageScheme$) + 1))
+        Payload$ = ReplaceString(Payload$, "\", "\\")
+        Payload$ = ReplaceString(Payload$, #DQUOTE$, "\" + #DQUOTE$)
+        Payload$ = ReplaceString(Payload$, #CR$, "\r")
+        Payload$ = ReplaceString(Payload$, #LF$, "\n")
+        OnJsMessage("[" + #DQUOTE$ + Payload$ + #DQUOTE$ + "]") ; same format as the WebView callback
         ProcedureReturn #False
       EndIf
       ProcedureReturn #True
@@ -2811,15 +2903,17 @@ Module HelpTool
     GadgetToolTip(GadgetEdit, Text_Edit$)
 
     GadgetWeb = DialogGadget(Dialog, "web")
-    CompilerIf #PB_Compiler_OS = #PB_OS_Windows
-      If IEMode
-        SetGadgetAttribute(GadgetWeb, #PB_Web_NavigationCallback, @IENavigationCallback())
-      Else
+    If IsGadget(GadgetWeb)
+      CompilerIf #PB_Compiler_OS = #PB_OS_Windows
+        If IEMode
+          SetGadgetAttribute(GadgetWeb, #PB_Web_NavigationCallback, @IENavigationCallback())
+        Else
+          BindWebViewCallback(GadgetWeb, "jsmessage", @OnJsMessage())
+        EndIf
+      CompilerElse
         BindWebViewCallback(GadgetWeb, "jsmessage", @OnJsMessage())
-      EndIf
-    CompilerElse
-      BindWebViewCallback(GadgetWeb, "jsmessage", @OnJsMessage())
-    CompilerEndIf
+      CompilerEndIf
+    EndIf
 
     GadgetSplitter = DialogGadget(Dialog, "splitter")
     CompilerIf #Standalone
@@ -2877,7 +2971,12 @@ Module HelpTool
 
 
   Procedure MeasureSplitterBar() ; IDE: splitter bar width, in screen coordinates (independent of the real parent of the splitter gadgets)
-    Protected Width = GadgetX(GadgetWeb, #PB_Gadget_ScreenCoordinate) - GadgetX(GadgetSplitter, #PB_Gadget_ScreenCoordinate) - GetGadgetState(GadgetSplitter)
+    Protected Width
+
+    If IsGadget(GadgetWeb) = 0 Or IsGadget(GadgetSplitter) = 0
+      ProcedureReturn
+    EndIf
+    Width = GadgetX(GadgetWeb, #PB_Gadget_ScreenCoordinate) - GadgetX(GadgetSplitter, #PB_Gadget_ScreenCoordinate) - GetGadgetState(GadgetSplitter)
 
     If Width > 0 And Width < 40 ; else the size isn't allocated yet (GTK)
       SplitterBarWidth = Width
@@ -3011,7 +3110,9 @@ Module HelpTool
       Case GadgetSearchList
         If GetGadgetState(GadgetSearchList) >= 0
           *Page = GetGadgetItemData(GadgetSearchList, GetGadgetState(GadgetSearchList))
-          DisplayPage(*Page\Name$)
+          If *Page
+            DisplayPage(*Page\Name$)
+          EndIf
         EndIf
 
       Case GadgetFavorite
@@ -3226,6 +3327,9 @@ Module HelpTool
     UnbindEvent(#EVENTTYPE_JsMessage, @ProcessJsMessages(), HostWindow)
     ClearList(JsMessages$())
     WaitingFirstPage = #False
+    If IsGadget(GadgetWeb) And IEMode = #False
+      UnbindWebViewCallback(GadgetWeb, "jsmessage")
+    EndIf
     If IsDialog(Dialog)
       FreeDialog(Dialog)
     EndIf
@@ -3235,6 +3339,7 @@ Module HelpTool
     Dialog = 0
     DialogXML = 0
     GadgetRoot = 0
+    GadgetWeb = -1
     GadgetShowContents = -1
     GadgetFavorite = -1
     GadgetFavoritesList = -1

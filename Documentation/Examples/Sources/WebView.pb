@@ -18,19 +18,28 @@ Procedure IncrementCallback(JsonParameters$)
 EndProcedure
 
 Procedure ComputeCallback(JsonParameters$)
+  Protected Json, JsonRoot, Result
   
   Debug #PB_Compiler_Procedure +": " + JsonParameters$
   
   Dim Parameters(0)
   
   ; Extract the parameters from the JSON
-  ParseJSON(0, JsonParameters$)
-  ExtractJSONArray(JSONValue(0), Parameters())
-  
-  Debug "Parameter 1: " + Parameters(0)
-  Debug "Parameter 2: " + Parameters(1)
+  Json = ParseJSON(#PB_Any, JsonParameters$)
+  If Json
+    JsonRoot = JSONValue(Json)
+    If JSONType(JsonRoot) = #PB_JSON_Array
+      ExtractJSONArray(JsonRoot, Parameters())
+      If ArraySize(Parameters()) >= 1
+        Debug "Parameter 1: " + Parameters(0)
+        Debug "Parameter 2: " + Parameters(1)
+        Result = Parameters(0) + Parameters(1)
+      EndIf
+    EndIf
+    FreeJSON(Json)
+  EndIf
     
-  ProcedureReturn UTF8(Str(Parameters(0) + Parameters(1)))
+  ProcedureReturn UTF8(Str(Result))
 EndProcedure
 
 OpenWindow(0, 100, 100, 400, 400, "Hello", #PB_Window_SystemMenu | #PB_Window_Invisible)

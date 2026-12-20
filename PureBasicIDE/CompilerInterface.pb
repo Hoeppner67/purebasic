@@ -547,8 +547,14 @@ Procedure CompilerCleanup()
   CompilerIf #SpiderBasic
     ; Be sure to kill all started servers
     ForEach OpenedWebServers()
-      KillProgram(OpenedWebServers())
+      If IsProgram(OpenedWebServers())
+        If ProgramRunning(OpenedWebServers())
+          KillProgram(OpenedWebServers())
+        EndIf
+        CloseProgram(OpenedWebServers())
+      EndIf
     Next
+    ClearList(OpenedWebServers())
   CompilerEndIf
   
   If ExamineDirectory(0, TempPath$, "*")
@@ -1767,8 +1773,10 @@ CompilerIf #SpiderBasic
     Protected *UTF8, UTF8$
     
     *UTF8 = UTF8(String$)
-    UTF8$ = PeekS(*UTF8, #PB_All, #PB_Ascii)
-    FreeMemory(*UTF8)
+    If *UTF8
+      UTF8$ = PeekS(*UTF8, #PB_All, #PB_Ascii)
+      FreeMemory(*UTF8)
+    EndIf
     
     ProcedureReturn UTF8$
   EndProcedure
@@ -1816,7 +1824,7 @@ Define DetectedGUITerminal$, GUITerminalParameters$ ; for the debugger, set in L
 
 Procedure Compiler_Run(*Target.CompileTarget, IsFirstRun)
   Protected Executable$, Directory$, NewPath$, PreviousPath$, RootPath$, WebServerAddress$
-  Protected MongooseAddress$, ServerName$, IP, Port$, Error, MongooseProgram, MongooseStarted, Line$
+  Protected MongooseAddress$, MongooseExe$, MongooseRootPath$, MongoosePBPath$, ServerName$, IP, Port$, Error, MongooseProgram, MongooseStarted, Line$
   Protected Url$, LocalDebuggerMode, DebuggerExe$, DebuggerParams$, ProcessID
   
   CompilerIf #CompileLinux
@@ -1947,52 +1955,76 @@ Procedure Compiler_Run(*Target.CompileTarget, IsFirstRun)
         If WebLaunchedServers() = WebServerAddress$
           MessageRequester("Error", "Invalid server address ("+ WebServerAddress$ + "). This adress is already in use in another spiderbasic source.", #FLAG_Error)
           Error = #True
+          Break
         EndIf
       Next
       
       If Error = #False
         CompilerIf #CompileWindows
-          ; Note: sbmongoose support UNICODE path on Windows, but it needs to be put on the commandline as UTF8
-          ;
-          RootPath$ = StringToUTF8String(RootPath$)
-          PureBasicPath$ = StringToUTF8String(PureBasicPath$)
-        CompilerEndIf
-        
-        Debug "Mongoose address: " + MongooseAddress$
-        Debug "Mongoose document_root: " + RootPath$
-        Debug "Mongoose spiderbasic_root: " + PureBasicPath$
-        
-        ; sbmongoose quits by itself when this process doesn't exist anymore (IDE crashed or killed)
-        CompilerIf #CompileWindows
-          ProcessID = GetCurrentProcessId_()
+          MongooseExe$ = PureBasicPath$ + "compilers/sbmongoose.exe"
+          ; Note: sbmongoose supports Unicode paths on Windows, but needs them on the commandline as UTF-8.
+          ; Keep RootPath$ and the global PureBasicPath$ untouched!
+          MongooseRootPath$ = StringToUTF8String(RootPath$)
+          MongoosePBPath$   = StringToUTF8String(PureBasicPath$)
         CompilerElse
-          ProcessID = getpid_()
+          MongooseExe$      = PureBasicPath$ + "compilers/sbmongoose"
+          MongooseRootPath$ = RootPath$
+          MongoosePBPath$   = PureBasicPath$
         CompilerEndIf
         
-        MongooseProgram = RunProgram(PureBasicPath$ + "compilers/sbmongoose", " -listening_ports " + MongooseAddress$ +
-                                                                              " -document_root "+#DQUOTE$+RootPath$+#DQUOTE$ +
-                                                                              " -spiderbasic_root "+#DQUOTE$+ReplaceString(PureBasicPath$, "\", "/")+#DQUOTE$ +
-                                                                              " -parent_pid " + Str(ProcessID), "", #PB_Program_Open | #PB_Program_Hide | #PB_Program_Read | #PB_Program_Ascii)
-        ; Ensures mongoose is properly started
-        MongooseStarted = #False        
-        If ProgramRunning(MongooseProgram)
-          Line$ = ReadProgramString(MongooseProgram) ; Blocking call
-          If Left(Line$, 33) = "Mongoose web server v.4.2 started"
-            MongooseStarted = #True
-          EndIf
-        EndIf
+        Debug "Mongoose exe: " + MongooseExe$
+        Debug "Mongoose address: " + MongooseAddress$
+        Debug "Mongoose document_root: " + MongooseRootPath$
+        Debug "Mongoose spiderbasic_root: " + MongoosePBPath$
         
-        If MongooseStarted
-          AddElement(OpenedWebServers())
-          OpenedWebServers() = MongooseProgram
-          
-          ; Increase the port index for the next program
-          WebServerPortIndex+1
-
-          WebLaunchedServers(RootPath$) = WebServerAddress$
+        If FileSize(MongooseExe$) <= 0
+          MessageRequester("Error", "Can't find '" + MongooseExe$ + "'." + #LF$ + "sbmongoose is required to run SpiderBasic applications.", #FLAG_Error)
+          Error = #True
         Else
-          CloseProgram(MongooseProgram)
-          MessageRequester("Error", "Can't start mongoose on address "+WebServerAddress$+" (may be the port '"+Str(OptionWebServerPort + WebServerPortIndex)+"' is in use)", #FLAG_Error)
+          ; sbmongoose quits by itself when this process doesn't exist anymore (IDE crashed or killed)
+          CompilerIf #CompileWindows
+            ProcessID = GetCurrentProcessId_()
+          CompilerElse
+            ProcessID = getpid_()
+          CompilerEndIf
+          
+          MongooseProgram = RunProgram(MongooseExe$, " -listening_ports " + MongooseAddress$ +
+                                                     " -document_root "+#DQUOTE$+MongooseRootPath$+#DQUOTE$ +
+                                                     " -spiderbasic_root "+#DQUOTE$+ReplaceString(MongoosePBPath$, "\", "/")+#DQUOTE$ +
+                                                     " -parent_pid " + Str(ProcessID), "", #PB_Program_Open | #PB_Program_Hide | #PB_Program_Read | #PB_Program_Ascii)
+          ; Ensures mongoose is properly started
+          MongooseStarted = #False
+          If MongooseProgram
+            If ProgramRunning(MongooseProgram)
+              Line$ = ReadProgramString(MongooseProgram) ; Blocking call
+              If Left(Line$, 33) = "Mongoose web server v.4.2 started"
+                MongooseStarted = #True
+              EndIf
+            EndIf
+          EndIf
+          
+          If MongooseStarted
+            AddElement(OpenedWebServers())
+            OpenedWebServers() = MongooseProgram
+            
+            ; Increase the port index for the next program
+            If *Target\WebServerAddress$ = ""
+              WebServerPortIndex + 1
+            EndIf
+            
+            WebLaunchedServers(RootPath$) = WebServerAddress$
+          Else
+            If MongooseProgram
+              If ProgramRunning(MongooseProgram)
+                KillProgram(MongooseProgram)
+              EndIf
+              CloseProgram(MongooseProgram)
+              MessageRequester("Error", "Can't start mongoose on address "+WebServerAddress$+" (may be the port is already in use).", #FLAG_Error)
+            Else
+              MessageRequester("Error", "Can't launch '" + MongooseExe$ + "' on address " + WebServerAddress$ + ".", #FLAG_Error)
+            EndIf
+            Error = #True
+          EndIf
         EndIf
       EndIf
     EndIf

@@ -44,19 +44,36 @@ EndStructure
 ; Settings here are also in Global variables because they are needed elsewhere
 
 Procedure WebView_ProcessMessage(JsonParameters$, TimeStamp)
-  Protected ParameterJSON, BaseParameter.WebViewBaseParameter, InitParameter.WebViewInitParameter
-  Protected IncludeLength, *Output, ErrorParameter.WebViewErrorParameter
+  Protected Json, JsonRoot, ParameterJSON, BaseParameter.WebViewBaseParameter, InitParameter.WebViewInitParameter
+  Protected IncludeLength, *NewBuffer, *Output, ErrorParameter.WebViewErrorParameter
   Protected WarningParameter.WebViewWarningParameter, DebugParameter.WebViewDebugParameter
   Protected ControlDebugOutputParameter.WebViewControlDebugOutputParameter
   
   Debug JsonParameters$
   
+  If *WebViewDebugger = 0
+    ProcedureReturn
+  EndIf
+  
   ; The callback always returns an array of parameters. In our case, we always have only one parameter, with a specific object
   ;
-  ParseJSON(0, JsonParameters$)
-    
+  Json = ParseJSON(#PB_Any, JsonParameters$)
+  If Json = 0
+    ProcedureReturn
+  EndIf
+  
+  JsonRoot = JSONValue(Json)
+  If JSONType(JsonRoot) <> #PB_JSON_Array Or JSONArraySize(JsonRoot) = 0
+    FreeJSON(Json)
+    ProcedureReturn
+  EndIf
+  
   ; Get the first element of the parameter array
-  ParameterJSON = GetJSONElement(JSONValue(0), 0)
+  ParameterJSON = GetJSONElement(JsonRoot, 0)
+  If JSONType(ParameterJSON) <> #PB_JSON_Object
+    FreeJSON(Json)
+    ProcedureReturn
+  EndIf
   
   ; Get the base parameter, common to all commands
   ExtractJSONStructure(ParameterJSON, @BaseParameter.WebViewBaseParameter, WebViewBaseParameter)
@@ -89,28 +106,32 @@ Procedure WebView_ProcessMessage(JsonParameters$, TimeStamp)
       *WebViewDebugger\FileName$ = InitParameter\filename
       *WebViewDebugger\NbIncludedFiles = ListSize(InitParameter\includes())
       
-      ; Calc the needed size. The buffer contains the source path, the main filename and all included files as UTF-8
-      IncludeLength = Len(InitParameter\sourcePath) + 1
-      IncludeLength + Len(InitParameter\filename) + 1
+      ; Calc the exact needed UTF-8 byte size. The buffer contains the source path, the main filename and all included files as UTF-8
+      IncludeLength = StringByteLength(InitParameter\sourcePath, #PB_UTF8) + 1
+      IncludeLength + StringByteLength(InitParameter\filename, #PB_UTF8) + 1
       
       ForEach InitParameter\Includes()
-       IncludeLength + Len(InitParameter\Includes()) + 1 ; Include the null terminated char
+        IncludeLength + StringByteLength(InitParameter\Includes(), #PB_UTF8) + 1 ; Include the null terminated char
       Next
+      
+      *NewBuffer = ReAllocateMemory(*WebViewDebugger\IncludedFiles, IncludeLength)
+      If *NewBuffer
+        *WebViewDebugger\IncludedFiles = *NewBuffer
+        *Output = *NewBuffer
         
-      *WebViewDebugger\IncludedFiles = ReAllocateMemory(*WebViewDebugger\IncludedFiles, IncludeLength * 4) ; At most the UTF-8 encoding take 4 bytes per char
-      
-      *Output = *WebViewDebugger\IncludedFiles
-      
-      ; Write the source path as UTF-8 in the buffer
-      *Output + PokeS(*Output, InitParameter\sourcePath, -1, #PB_UTF8) + 1
-      
-      ; Write the main filename as UTF-8 in the buffer
-      *Output + PokeS(*Output, InitParameter\filename, -1, #PB_UTF8) + 1
-      
-      ; Write the includes as UTF-8 in the buffer
-      ForEach InitParameter\Includes()
-        *Output + PokeS(*Output, InitParameter\Includes(), -1, #PB_UTF8) + 1
-      Next
+        ; Write the source path as UTF-8 in the buffer
+        *Output + PokeS(*Output, InitParameter\sourcePath, -1, #PB_UTF8) + 1
+        
+        ; Write the main filename as UTF-8 in the buffer
+        *Output + PokeS(*Output, InitParameter\filename, -1, #PB_UTF8) + 1
+        
+        ; Write the includes as UTF-8 in the buffer
+        ForEach InitParameter\Includes()
+          *Output + PokeS(*Output, InitParameter\Includes(), -1, #PB_UTF8) + 1
+        Next
+      Else
+        *WebViewDebugger\NbIncludedFiles = 0
+      EndIf
       
       ; Close any previous window before launching a new one
       ;
@@ -132,7 +153,9 @@ Procedure WebView_ProcessMessage(JsonParameters$, TimeStamp)
       ;
       *WebViewDebugger\Command\Value1 = ErrorParameter\lineId
       *WebViewDebugger\CommandData = UTF8(ErrorParameter\text)
-      DebuggerCallback(*WebViewDebugger)
+      If *WebViewDebugger\CommandData
+        DebuggerCallback(*WebViewDebugger)
+      EndIf
       
     Case #COMMAND_Warning
       
@@ -145,7 +168,9 @@ Procedure WebView_ProcessMessage(JsonParameters$, TimeStamp)
       ;
       *WebViewDebugger\Command\Value1 = WarningParameter\lineId
       *WebViewDebugger\CommandData = UTF8(WarningParameter\text)
-      DebuggerCallback(*WebViewDebugger)
+      If *WebViewDebugger\CommandData
+        DebuggerCallback(*WebViewDebugger)
+      EndIf
       
             
     Case #COMMAND_Debug
@@ -179,14 +204,23 @@ Procedure WebView_ProcessMessage(JsonParameters$, TimeStamp)
       *WebViewDebugger\Command\Value1 = ControlDebugOutputParameter\value
       
       ; Use a dynamic allocated memory for 'CommandData' as it is freed below
-      *WebViewDebugger\CommandData = AllocateMemory((Len(ControlDebugOutputParameter\filename)+1)*SizeOf(Character))
-      PokeS(*WebViewDebugger\CommandData, ControlDebugOutputParameter\filename)
-      
-      *WebViewDebugger\Command\DataSize = Len(ControlDebugOutputParameter\filename)
+      If ControlDebugOutputParameter\filename <> ""
+        *WebViewDebugger\CommandData = AllocateMemory((Len(ControlDebugOutputParameter\filename)+1)*SizeOf(Character))
+        If *WebViewDebugger\CommandData
+          PokeS(*WebViewDebugger\CommandData, ControlDebugOutputParameter\filename)
+          *WebViewDebugger\Command\DataSize = Len(ControlDebugOutputParameter\filename)
+        Else
+          *WebViewDebugger\Command\DataSize = 0
+        EndIf
+      Else
+        *WebViewDebugger\Command\DataSize = 0
+      EndIf
       
       DebugOutput_DebuggerEvent(*WebViewDebugger)
      
   EndSelect
+  
+  FreeJSON(Json)
   
   ; There is no 'Communication' object, so Debugger_ProcessIncomingCommands() doesn't free it
   ;
@@ -235,23 +269,40 @@ Procedure WebView_CreateFunction(*Entry.ToolsPanelEntry)
   StringGadget(#GADGET_WebView_Url, 4, 4, 0, 25, "", #PB_String_ReadOnly)
   ButtonImageGadget(#GADGET_WebView_OpenBrowser, 0, 4, 25, 25, ImageID(#IMAGE_WebView_OpenBrowser))
   
-  WebViewGadget(#GADGET_WebView_WebView, 0, 33, 0, 0, #PB_WebView_Debug)
-  BindWebViewCallback(#GADGET_WebView_WebView, "spiderDebug", @WebView_Callback())
-  
-  WebViewOpen = #True
+  If WebViewGadget(#GADGET_WebView_WebView, 0, 33, 0, 0, #PB_WebView_Debug)
+    BindWebViewCallback(#GADGET_WebView_WebView, "spiderDebug", @WebView_Callback())
+    WebViewOpen = #True
+  EndIf
 EndProcedure
 
 Procedure WebView_DestroyFunction(*Entry.ToolsPanelEntry)
   
+  If IsGadget(#GADGET_WebView_WebView)
+    UnbindWebViewCallback(#GADGET_WebView_WebView, "spiderDebug")
+  EndIf
   WebViewOpen = #False
 EndProcedure
 
 
 Procedure WebView_ResizeHandler(*Entry.ToolsPanelEntry, PanelWidth, PanelHeight)
+  Protected UrlWidth, WebViewHeight
   
-  ResizeGadget(#GADGET_WebView_Url        , #PB_Ignore   , #PB_Ignore, PanelWidth-35, #PB_Ignore)
-  ResizeGadget(#GADGET_WebView_OpenBrowser, PanelWidth-27, #PB_Ignore, #PB_Ignore   , #PB_Ignore)
-  ResizeGadget(#GADGET_WebView_WebView, #PB_Ignore, #PB_Ignore, PanelWidth, PanelHeight-GadgetY(#GADGET_WebView_WebView))
+  If IsGadget(#GADGET_WebView_Url)
+    UrlWidth = PanelWidth - 35
+    If UrlWidth < 0 : UrlWidth = 0 : EndIf
+    ResizeGadget(#GADGET_WebView_Url, #PB_Ignore, #PB_Ignore, UrlWidth, #PB_Ignore)
+  EndIf
+  
+  If IsGadget(#GADGET_WebView_OpenBrowser)
+    ResizeGadget(#GADGET_WebView_OpenBrowser, PanelWidth - 27, #PB_Ignore, #PB_Ignore, #PB_Ignore)
+  EndIf
+  
+  If IsGadget(#GADGET_WebView_WebView)
+    If PanelWidth < 0 : PanelWidth = 0 : EndIf
+    WebViewHeight = PanelHeight - GadgetY(#GADGET_WebView_WebView)
+    If WebViewHeight < 0 : WebViewHeight = 0 : EndIf
+    ResizeGadget(#GADGET_WebView_WebView, #PB_Ignore, #PB_Ignore, PanelWidth, WebViewHeight)
+  EndIf
   
 EndProcedure
 
@@ -259,7 +310,9 @@ Procedure WebView_EventHandler(*Entry.ToolsPanelEntry, EventGadgetID)
   
   Select EventGadgetID
     Case #GADGET_WebView_OpenBrowser
-      OpenSpiderWebBrowser(GetGadgetText(#GADGET_WebView_Url))
+      If IsGadget(#GADGET_WebView_Url)
+        OpenSpiderWebBrowser(GetGadgetText(#GADGET_WebView_Url))
+      EndIf
   EndSelect
 
 EndProcedure
@@ -289,11 +342,22 @@ Procedure WebView_PreferenceChanged(*Entry.ToolsPanelEntry, IsConfigOpen)
 EndProcedure
 
 Procedure SetWebViewUrl(Url$)
-  SetGadgetText(#GADGET_WebView_Url, Url$)
-  SetGadgetText(#GADGET_WebView_WebView, Url$)
+  If Url$ <> ""
+    ActivateTool("WebView")
+  ElseIf WebViewOpen = #False
+    ProcedureReturn
+  EndIf
   
-  ActivateTool("WebView")
-  SetActiveGadget(#GADGET_WebView_WebView)
+  If IsGadget(#GADGET_WebView_Url)
+    SetGadgetText(#GADGET_WebView_Url, Url$)
+  EndIf
+  
+  If IsGadget(#GADGET_WebView_WebView)
+    SetGadgetText(#GADGET_WebView_WebView, Url$)
+    If Url$ <> ""
+      SetActiveGadget(#GADGET_WebView_WebView)
+    EndIf
+  EndIf
 EndProcedure
 
 
@@ -319,9 +383,9 @@ Procedure OpenSpiderWebBrowser(Url$)
     
   CompilerElseIf #CompileMac
     If OptionWebBrowser$
-      RunProgram("open", "-a " + OptionWebBrowser$ + " " + Url$, "")
+      RunProgram("open", "-a " + #DQUOTE$ + OptionWebBrowser$ + #DQUOTE$ + " " + #DQUOTE$ + Url$ + #DQUOTE$, "")
     Else
-      RunProgram("open", Url$, "") ; Will launch the default browser
+      RunProgram("open", #DQUOTE$ + Url$ + #DQUOTE$, "") ; Will launch the default browser
     EndIf
   CompilerEndIf
   
